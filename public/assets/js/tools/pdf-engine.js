@@ -797,19 +797,66 @@ window.PdfEngine = (function () {
         root.append(dzWrap, prog.el, statusEl, panel, gallery, resultEl);
     }
 
-    // -------- 6. COMPRESS PDF (ALL PRESETS + CUSTOM) --------
+    // -------- 6. COMPRESS PDF (SMART LOSSLESS + RASTER + SIZE GUARANTEE) --------
     async function mountCompressPdf(root, cfg, preset = 'recommended') {
         const PRESETS = {
-            extreme: { dpi: 1.0, quality: 45, gray: false },
-            recommended: { dpi: 1.4, quality: 68, gray: false },
-            low: { dpi: 1.9, quality: 86, gray: false },
-            custom: { dpi: 1.4, quality: 70, gray: false },
+            extreme: { dpi: 0.9, quality: 38, gray: false, mode: 'raster' },
+            recommended: { dpi: 1.15, quality: 55, gray: false, mode: 'smart' },
+            low: { dpi: 1.35, quality: 72, gray: false, mode: 'smart' },
+            custom: { dpi: 1.15, quality: 58, gray: false, mode: 'raster' },
         };
         let srcFile = null, srcBytes = null;
         const statusEl = document.createElement('div');
         const prog = createProgress();
         const panel = document.createElement('div');
         const resultEl = document.createElement('div');
+
+        // Candidate A: Lossless structural optimization (keeps crisp vector text & fonts)
+        async function tryLosslessOptimize(rawBytes, stripMeta) {
+            const doc = await window.PDFLib.PDFDocument.load(rawBytes.slice(0), { ignoreEncryption: true, updateMetadata: false });
+            if (stripMeta) {
+                doc.setTitle('');
+                doc.setAuthor('');
+                doc.setSubject('');
+                doc.setKeywords([]);
+                doc.setCreator('');
+                doc.setProducer('');
+            }
+            const bytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+            return { bytes, label: 'Lossless optimization (vector text preserved)' };
+        }
+
+        // Candidate B: Rasterize pages at given scale & JPEG quality
+        async function tryRasterCompress(pdf, scale, q, gray, onStep) {
+            const outDoc = await window.PDFLib.PDFDocument.create();
+            for (let p = 1; p <= pdf.numPages; p++) {
+                if (onStep) onStep(p, pdf.numPages);
+                const page = await pdf.getPage(p);
+                const vpOrig = page.getViewport({ scale: 1 });
+                const vp = page.getViewport({ scale });
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.floor(vp.width));
+                c.height = Math.max(1, Math.floor(vp.height));
+                const ctx = c.getContext('2d');
+                ctx.fillStyle = '#fff';
+                ctx.fillRect(0, 0, c.width, c.height);
+                await page.render({ canvasContext: ctx, viewport: vp }).promise;
+                if (gray) {
+                    const id = ctx.getImageData(0, 0, c.width, c.height);
+                    for (let i = 0; i < id.data.length; i += 4) {
+                        const g = 0.299 * id.data[i] + 0.587 * id.data[i + 1] + 0.114 * id.data[i + 2];
+                        id.data[i] = id.data[i + 1] = id.data[i + 2] = g;
+                    }
+                    ctx.putImageData(id, 0, 0);
+                }
+                const jpgBlob = await canvasToBlob(c, 'image/jpeg', q);
+                const jpgImg = await outDoc.embedJpg(await jpgBlob.arrayBuffer());
+                const np = outDoc.addPage([vpOrig.width, vpOrig.height]);
+                np.drawImage(jpgImg, { x: 0, y: 0, width: vpOrig.width, height: vpOrig.height });
+            }
+            const bytes = await outDoc.save({ useObjectStreams: true, addDefaultPage: false });
+            return { bytes, label: `Re-compressed (${scale.toFixed(2)}× scale, ${Math.round(q * 100)}% JPEG${gray ? ', grayscale' : ''})` };
+        }
 
         const dzWrap = createDropzone(cfg, async (files) => {
             srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile);
@@ -821,19 +868,21 @@ window.PdfEngine = (function () {
                         <div class="form-group"><label for="cp-preset">Compression Level</label>
                             <select id="cp-preset" class="form-control">
                                 <option value="extreme" ${preset === 'extreme' ? 'selected' : ''}>Extreme (Smallest Size)</option>
-                                <option value="recommended" ${preset === 'recommended' ? 'selected' : ''}>Recommended (Balanced)</option>
-                                <option value="low" ${preset === 'low' ? 'selected' : ''}>Low (Best Clarity)</option>
+                                <option value="recommended" ${preset === 'recommended' ? 'selected' : ''}>Recommended (Smart Smaller Output)</option>
+                                <option value="low" ${preset === 'low' ? 'selected' : ''}>Low (Lossless First, Best Clarity)</option>
                                 <option value="custom" ${preset === 'custom' ? 'selected' : ''}>Custom Settings</option>
                             </select>
                         </div>
                         <div class="form-group"><label for="cp-dpi">Render Scale: <span id="cp-dpiv">${def.dpi}</span>x</label>
-                            <input id="cp-dpi" type="range" min="0.6" max="2.5" step="0.1" value="${def.dpi}">
+                            <input id="cp-dpi" type="range" min="0.5" max="2.0" step="0.05" value="${def.dpi}">
                         </div>
                         <div class="form-group"><label for="cp-q">JPEG Quality: <span id="cp-qv">${def.quality}</span>%</label>
-                            <input id="cp-q" type="range" min="20" max="95" value="${def.quality}">
+                            <input id="cp-q" type="range" min="15" max="90" value="${def.quality}">
                         </div>
-                        <div class="form-group" style="justify-content:center;">
+                        <div class="form-group" style="justify-content:center;gap:6px;">
                             <label><input id="cp-gray" type="checkbox"> Convert to Grayscale (smaller)</label>
+                            <label><input id="cp-meta" type="checkbox" checked> Strip extra metadata</label>
+                            <label><input id="cp-guard" type="checkbox" checked> Never output a larger file</label>
                         </div>
                     </div>
                     <div class="tool-actions-bar">
@@ -855,42 +904,73 @@ window.PdfEngine = (function () {
 
             panel.querySelector('#cp-go').addEventListener('click', async () => {
                 resultEl.innerHTML = ''; statusEl.innerHTML = '';
-                prog.show('Compressing PDF pages...', 5);
+                prog.show('Analyzing PDF structure...', 8);
                 try {
                     await window.LibLoader.load('pdfjs', 'pdfLib');
-                    const pdf = await window.pdfjsLib.getDocument({ data: srcBytes.slice(0) }).promise;
-                    const outDoc = await window.PDFLib.PDFDocument.create();
+                    const level = pSel.value;
                     const scale = parseFloat(dpiI.value);
                     const q = parseInt(qI.value, 10) / 100;
                     const gray = panel.querySelector('#cp-gray').checked;
-                    for (let p = 1; p <= pdf.numPages; p++) {
-                        prog.show(`Optimizing page ${p}/${pdf.numPages}...`, 5 + (p / pdf.numPages) * 85);
-                        const page = await pdf.getPage(p);
-                        const vpOrig = page.getViewport({ scale: 1 });
-                        const vp = page.getViewport({ scale });
-                        const c = document.createElement('canvas');
-                        c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
-                        const ctx = c.getContext('2d');
-                        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-                        await page.render({ canvasContext: ctx, viewport: vp }).promise;
-                        if (gray) {
-                            const id = ctx.getImageData(0, 0, c.width, c.height);
-                            for (let i = 0; i < id.data.length; i += 4) {
-                                const g = 0.299 * id.data[i] + 0.587 * id.data[i + 1] + 0.114 * id.data[i + 2];
-                                id.data[i] = id.data[i + 1] = id.data[i + 2] = g;
-                            }
-                            ctx.putImageData(id, 0, 0);
+                    const stripMeta = panel.querySelector('#cp-meta').checked;
+                    const guard = panel.querySelector('#cp-guard').checked;
+
+                    const candidates = [];
+
+                    // Step 1: Always try lossless structural optimization first (keeps crisp text & often shrinks PDFs!)
+                    try {
+                        prog.show('Testing lossless optimization...', 15);
+                        const lossless = await tryLosslessOptimize(srcBytes, stripMeta);
+                        candidates.push(lossless);
+                    } catch (_) {}
+
+                    // Step 2: Try rasterized compression at user settings
+                    const pdf = await window.pdfjsLib.getDocument({ data: srcBytes.slice(0) }).promise;
+                    const raster1 = await tryRasterCompress(pdf, scale, q, gray, (p, total) => {
+                        prog.show(`Compressing page ${p}/${total}...`, 22 + (p / total) * 55);
+                    });
+                    candidates.push(raster1);
+
+                    // Pick the smallest candidate so far
+                    candidates.sort((a, b) => a.bytes.byteLength - b.bytes.byteLength);
+                    let best = candidates[0];
+
+                    // Step 3: If even the smallest candidate is STILL >= original and preset is extreme/recommended,
+                    // auto-try one stronger pass (lower scale/quality) to genuinely shrink image-heavy PDFs.
+                    if (best.bytes.byteLength >= srcFile.size && level !== 'low' && (scale > 0.75 || q > 0.4)) {
+                        const tighterScale = Math.max(0.65, scale * 0.72);
+                        const tighterQ = Math.max(0.28, q * 0.68);
+                        prog.show('Auto-tuning for a smaller file size...', 84);
+                        const raster2 = await tryRasterCompress(pdf, tighterScale, tighterQ, gray, (p, total) => {
+                            prog.show(`Stronger pass: page ${p}/${total}...`, 82 + (p / total) * 14);
+                        });
+                        if (raster2.bytes.byteLength < best.bytes.byteLength) {
+                            best = raster2;
                         }
-                        const jpgBlob = await canvasToBlob(c, 'image/jpeg', q);
-                        const jpgImg = await outDoc.embedJpg(await jpgBlob.arrayBuffer());
-                        const np = outDoc.addPage([vpOrig.width, vpOrig.height]);
-                        np.drawImage(jpgImg, { x: 0, y: 0, width: vpOrig.width, height: vpOrig.height });
                     }
-                    const bytes = await outDoc.save({ useObjectStreams: true });
-                    prog.hide(); trackProcess(cfg.slug);
+
+                    prog.hide();
+                    trackProcess(cfg.slug);
+
+                    if (guard && best.bytes.byteLength >= srcFile.size) {
+                        statusEl.innerHTML = alertHtml('info', 'This PDF is already tightly optimized (text/vector PDFs are often much smaller than rasterized images). Kept the original file so the size did not increase. To force a smaller raster copy, try lower Render Scale (0.6×), lower Quality (25–35%), and enable Grayscale.');
+                        renderResultCard(resultEl, {
+                            title: 'Already optimized — kept original smallest file',
+                            blob: new Blob([srcBytes], { type: 'application/pdf' }),
+                            filename: srcFile.name,
+                            origSize: srcFile.size,
+                        });
+                        return;
+                    }
+
+                    const increased = best.bytes.byteLength > srcFile.size;
+                    if (increased) {
+                        statusEl.innerHTML = alertHtml('warning', 'The selected settings produced a larger file than the original. Lower Render Scale / JPEG Quality or turn on "Never output a larger file".');
+                    }
                     renderResultCard(resultEl, {
-                        title: 'Compression complete',
-                        blob: blobFromPdfBytes(bytes),
+                        title: increased
+                            ? 'Output is larger than original'
+                            : `Compression complete — ${best.label}`,
+                        blob: blobFromPdfBytes(best.bytes),
                         filename: baseName(srcFile.name) + '-compressed.pdf',
                         origSize: srcFile.size,
                     });

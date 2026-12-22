@@ -118,17 +118,18 @@ window.ImageEngine = (function () {
                         ${mode === 'compress' ? `
                             <div class="form-group"><label for="ic-preset">Compression Preset</label>
                                 <select id="ic-preset" class="form-control">
-                                    <option value="low">Low Compression (90% quality)</option>
-                                    <option value="medium" selected>Medium (Recommended — 75%)</option>
-                                    <option value="high">High Compression (50%)</option>
+                                    <option value="low">Low Compression (85% quality)</option>
+                                    <option value="medium" selected>Medium (Recommended — 65%)</option>
+                                    <option value="high">High Compression (42%)</option>
                                     <option value="custom">Custom Quality</option>
                                 </select>
                             </div>
                         ` : ''}
-                        ${showQuality ? `<div class="form-group"><label for="ic-q">Quality: <span id="ic-qv">${mode === 'compress' ? 75 : 92}</span>%</label><input id="ic-q" type="range" min="15" max="100" value="${mode === 'compress' ? 75 : 92}"></div>` : ''}
+                        ${showQuality ? `<div class="form-group"><label for="ic-q">Quality: <span id="ic-qv">${mode === 'compress' ? 65 : 90}</span>%</label><input id="ic-q" type="range" min="15" max="100" value="${mode === 'compress' ? 65 : 90}"></div>` : ''}
                         ${targetExt === 'jpg' || targetExt === 'bmp' ? `<div class="form-group"><label for="ic-bg">Transparency Fill Color</label><input id="ic-bg" type="color" class="form-control" value="#ffffff" style="height:40px;padding:3px;"></div>` : ''}
                         ${isSvg ? `<div class="form-group"><label for="ic-scale">SVG Render Scale</label><select id="ic-scale" class="form-control"><option value="1">1× (Original)</option><option value="2" selected>2× (Retina)</option><option value="4">4× (High-Res)</option></select></div>` : ''}
                         ${mode === 'compress' ? `<div class="form-group"><label for="ic-maxw">Max Width px (0 = keep original)</label><input id="ic-maxw" type="number" class="form-control" value="0" min="0" max="8000"></div>` : ''}
+                        ${mode === 'compress' ? `<div class="form-group" style="justify-content:center;"><label><input id="ic-guard" type="checkbox" checked> Keep original if output is larger</label></div>` : ''}
                     </div>
                     <div class="tool-actions-bar">
                         <button type="button" class="btn btn-primary btn-lg" id="ic-go">${mode === 'compress' ? 'Compress Images' : `Convert to ${targetExt.toUpperCase()}`}</button>
@@ -139,7 +140,7 @@ window.ImageEngine = (function () {
             const pSel = panel.querySelector('#ic-preset');
             qI?.addEventListener('input', () => panel.querySelector('#ic-qv').textContent = qI.value);
             pSel?.addEventListener('change', () => {
-                const map = { low: 90, medium: 75, high: 50 };
+                const map = { low: 85, medium: 65, high: 42 };
                 if (map[pSel.value] && qI) { qI.value = map[pSel.value]; panel.querySelector('#ic-qv').textContent = qI.value; }
             });
 
@@ -150,12 +151,13 @@ window.ImageEngine = (function () {
                     if (isHeic) await window.LibLoader.load('heic2any');
                     if (filesArr.length > 1) await window.LibLoader.load('jszip');
                     const zip = filesArr.length > 1 ? new window.JSZip() : null;
-                    const q = (parseInt(qI?.value || '92', 10)) / 100;
+                    const q = (parseInt(qI?.value || '90', 10)) / 100;
                     const bg = panel.querySelector('#ic-bg')?.value || null;
                     const svgScale = parseFloat(panel.querySelector('#ic-scale')?.value || '1');
                     const maxW = parseInt(panel.querySelector('#ic-maxw')?.value || '0', 10) || 0;
+                    const guard = mode === 'compress' ? (panel.querySelector('#ic-guard')?.checked !== false) : false;
 
-                    let origTotal = 0, outTotal = 0, rows = '', firstOut = null;
+                    let origTotal = 0, outTotal = 0, keptCount = 0, rows = '', firstOut = null;
                     for (let i = 0; i < filesArr.length; i++) {
                         let f = filesArr[i];
                         origTotal += f.size;
@@ -180,32 +182,72 @@ window.ImageEngine = (function () {
                         if (outExt === 'bmp') {
                             blob = canvasToBmpBlob(canvas, bg || '#ffffff');
                         } else if (outExt === 'png' && mode === 'compress') {
-                            // Real PNG color quantization for meaningful compression
-                            const ctx = canvas.getContext('2d');
-                            const id = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                            const step = q < 0.55 ? 24 : (q < 0.8 ? 12 : 4);
-                            for (let p = 0; p < id.data.length; p += 4) {
-                                id.data[p] = Math.round(id.data[p] / step) * step;
-                                id.data[p + 1] = Math.round(id.data[p + 1] / step) * step;
-                                id.data[p + 2] = Math.round(id.data[p + 2] / step) * step;
+                            // Try PNG quantization; if Canvas 32-bit PNG is still bigger than original, test stronger step
+                            const origImgData = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+                            const quantize = (step) => {
+                                const ctx = canvas.getContext('2d');
+                                const id = new ImageData(new Uint8ClampedArray(origImgData.data), origImgData.width, origImgData.height);
+                                for (let p = 0; p < id.data.length; p += 4) {
+                                    id.data[p] = Math.round(id.data[p] / step) * step;
+                                    id.data[p + 1] = Math.round(id.data[p + 1] / step) * step;
+                                    id.data[p + 2] = Math.round(id.data[p + 2] / step) * step;
+                                }
+                                ctx.putImageData(id, 0, 0);
+                                return canvasToBlob(canvas, 'image/png');
+                            };
+                            const step1 = q < 0.5 ? 28 : (q < 0.72 ? 16 : 8);
+                            blob = await quantize(step1);
+                            if (blob.size >= f.size) {
+                                const stronger = await quantize(Math.min(48, step1 * 2));
+                                if (stronger.size < blob.size) blob = stronger;
                             }
-                            ctx.putImageData(id, 0, 0);
-                            blob = await canvasToBlob(canvas, 'image/png');
+                            // For compress-png, if 32-bit PNG still exceeds original size, try lossless-looking WebP fallback only on compress-gif/bulk; otherwise guard keeps original
+                            if (blob.size >= f.size && cfg.slug === 'compress-gif') {
+                                const webpTry = await canvasToBlob(canvas, 'image/webp', q);
+                                if (webpTry.size < blob.size) blob = webpTry;
+                            }
                         } else {
                             blob = await canvasToBlob(canvas, mimeMap[outExt] || 'image/jpeg', q);
+                            // If compressing same format and output ended up larger, auto-step down quality once when not Custom
+                            if (mode === 'compress' && blob.size >= f.size && q > 0.3 && pSel?.value !== 'custom') {
+                                const retry = await canvasToBlob(canvas, mimeMap[outExt] || 'image/jpeg', Math.max(0.25, q * 0.65));
+                                if (retry.size < blob.size) blob = retry;
+                            }
                         }
+
+                        let keptOrig = false;
+                        if (guard && blob.size >= f.size) {
+                            blob = f;
+                            keptOrig = true;
+                            keptCount++;
+                        }
+                        const finalExt = keptOrig ? (f.name.split('.').pop() || outExt) : (blob.type === 'image/webp' ? 'webp' : outExt);
                         outTotal += blob.size;
-                        const outName = `${baseName(f.name)}${mode === 'compress' ? '-compressed' : ''}.${outExt}`;
+                        const outName = keptOrig ? f.name : `${baseName(f.name)}${mode === 'compress' ? '-compressed' : ''}.${finalExt}`;
                         if (zip) zip.file(outName, blob);
                         if (!firstOut) firstOut = { blob, name: outName, url: URL.createObjectURL(blob) };
                         const pct = Math.round((1 - blob.size / f.size) * 100);
-                        rows += `<tr><td>${esc(f.name)}</td><td>${formatBytes(f.size)}</td><td><strong>${formatBytes(blob.size)}</strong></td><td style="color:${pct >= 0 ? 'var(--success)' : 'var(--warning)'}">${pct >= 0 ? '-' + pct : '+' + Math.abs(pct)}%</td></tr>`;
+                        const changeLabel = keptOrig
+                            ? '<span style="color:var(--text-subtle);">Kept original</span>'
+                            : `<span style="color:${pct >= 0 ? 'var(--success)' : 'var(--warning)'}">${pct >= 0 ? '-' + pct : '+' + Math.abs(pct)}%</span>`;
+                        rows += `<tr><td>${esc(f.name)}</td><td>${formatBytes(f.size)}</td><td><strong>${formatBytes(blob.size)}</strong></td><td>${changeLabel}</td></tr>`;
                     }
                     const finalBlob = zip ? await zip.generateAsync({ type: 'blob' }) : firstOut.blob;
                     const finalName = zip ? `filepro-${mode === 'compress' ? 'compressed' : targetExt}.zip` : firstOut.name;
                     prog.hide(); trackProcess(cfg.slug);
+
+                    if (mode === 'compress' && keptCount === filesArr.length) {
+                        statusEl.innerHTML = alertHtml('info', 'Already optimized! Re-encoding at the selected quality did not produce a smaller file, so your original file(s) were kept unchanged. Lower the Quality slider, set a Max Width, or convert PNG photos to WebP/JPG for much smaller sizes.');
+                    } else if (mode === 'compress' && keptCount > 0) {
+                        statusEl.innerHTML = alertHtml('info', `${keptCount} file(s) were already smaller than the re-encoded version and were kept untouched.`);
+                    } else if (mode === 'compress' && outTotal > origTotal) {
+                        statusEl.innerHTML = alertHtml('warning', 'Output is larger than original. Lower Quality or enable "Keep original if output is larger".');
+                    }
+
                     renderResultCard(resultEl, {
-                        title: `Processed ${filesArr.length} image(s)`,
+                        title: keptCount === filesArr.length && mode === 'compress'
+                            ? 'Already optimal — kept original file(s)'
+                            : `Processed ${filesArr.length} image(s)`,
                         blob: finalBlob, filename: finalName, origSize: origTotal,
                         previewHtml: filesArr.length === 1
                             ? `<img src="${firstOut.url}" alt="Output preview">`

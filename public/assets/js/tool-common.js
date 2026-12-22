@@ -208,14 +208,17 @@ window.ToolUI = (function () {
         if (origSize) stats.push(`<div class="stat-pill"><small>Original Size</small><strong>${formatBytes(origSize)}</strong></div>`);
         if (blob) stats.push(`<div class="stat-pill"><small>Output Size</small><strong>${formatBytes(blob.size)}</strong></div>`);
         if (reduction !== null) {
-            const label = reduction >= 0 ? `-${reduction}%` : `+${Math.abs(reduction)}%`;
-            const color = reduction >= 0 ? 'var(--success)' : 'var(--warning)';
+            const label = reduction > 0 ? `-${reduction}%` : (reduction === 0 ? '0%' : `+${Math.abs(reduction)}%`);
+            const color = reduction > 0 ? 'var(--success)' : (reduction === 0 ? 'var(--text-subtle)' : 'var(--warning)');
             stats.push(`<div class="stat-pill"><small>Size Change</small><strong style="color:${color}">${label}</strong></div>`);
         }
 
+        const isIncreased = reduction !== null && reduction < 0;
+        const headingColor = isIncreased ? 'var(--warning)' : (reduction === 0 ? 'var(--text)' : 'var(--success)');
+        const headingIcon = isIncreased ? '!' : (reduction === 0 ? 'ℹ' : '✓');
         container.innerHTML = `
-            <div class="result-box">
-                <h3 style="margin:0 0 6px;color:var(--success);display:flex;align-items:center;gap:8px;">✓ ${esc(title)}</h3>
+            <div class="result-box" style="${isIncreased ? 'background:var(--warning-soft);border-color:rgba(217,119,6,0.3);' : (reduction === 0 ? 'background:var(--surface-muted);border-color:var(--border-strong);' : '')}">
+                <h3 style="margin:0 0 6px;color:${headingColor};display:flex;align-items:center;gap:8px;">${headingIcon} ${esc(title)}</h3>
                 ${stats.length ? `<div class="result-stats">${stats.join('')}</div>` : ''}
                 ${previewHtml ? `<div class="preview-stage">${previewHtml}</div>` : ''}
                 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
