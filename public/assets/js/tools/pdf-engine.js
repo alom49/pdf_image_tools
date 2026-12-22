@@ -19,6 +19,16 @@ window.PdfEngine = (function () {
         return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
     }
 
+    function safePdfText(str) {
+        return String(str ?? '').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+    }
+
+    function isPngFile(file) {
+        if (!file) return false;
+        if (file.type === 'image/png') return true;
+        return /\.png$/i.test(file.name || '');
+    }
+
     async function renderPdfThumb(pdfDoc, pageNum, scale = 0.28, rotationExtra = 0) {
         const page = await pdfDoc.getPage(pageNum);
         const vp = page.getViewport({ scale, rotation: (page.rotate + rotationExtra) % 360 });
@@ -107,7 +117,7 @@ window.PdfEngine = (function () {
         }
         // Build a genuinely encrypted PDF 1.4 from array of { jpegBytes, wPt, hPt, wPx, hPx }
         function buildEncryptedPdf(pages, userPass, ownerPass, allowPrint = true, allowCopy = true) {
-            const P = (-4) | (allowPrint ? 4 : 0) | (allowCopy ? 16 : 0) | 0xFFFFF0C0;
+            const P = (0xFFFFF0C0 | (allowPrint ? 4 : 0) | (allowCopy ? 16 : 0)) | 0;
             const PBytes = new Uint8Array([P & 255, (P >>> 8) & 255, (P >>> 16) & 255, (P >>> 24) & 255]);
             const fileId = crypto.getRandomValues(new Uint8Array(16));
             const uPad = padPassword(userPass);
@@ -1028,13 +1038,14 @@ window.PdfEngine = (function () {
                     const pages = doc.getPages();
                     const pos = panel.querySelector('#pn-pos').value;
                     const fmt = panel.querySelector('#pn-fmt').value;
-                    const start = parseInt(panel.querySelector('#pn-start').value, 10) || 1;
-                    const sz = parseInt(panel.querySelector('#pn-size').value, 10) || 11;
+                    const startRaw = parseInt(panel.querySelector('#pn-start').value, 10);
+                    const start = Number.isNaN(startRaw) ? 1 : Math.max(0, startRaw);
+                    const sz = Math.max(6, Math.min(72, parseInt(panel.querySelector('#pn-size').value, 10) || 11));
                     const [r, g, b] = hexToRgb(panel.querySelector('#pn-color').value);
                     const total = pages.length + start - 1;
                     pages.forEach((p, idx) => {
                         const { width, height } = p.getSize();
-                        const text = fmt.replace('{n}', String(start + idx)).replace('{total}', String(total));
+                        const text = safePdfText(fmt.replace('{n}', String(start + idx)).replace('{total}', String(total)));
                         const tw = font.widthOfTextAtSize(text, sz);
                         const margin = 28;
                         let x = (width - tw) / 2, y = margin;
@@ -1059,7 +1070,7 @@ window.PdfEngine = (function () {
         const panel = document.createElement('div');
         const resultEl = document.createElement('div');
         const dzWrap = createDropzone(cfg, async (files) => {
-            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile);
+            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile); wmImgFile = null;
             panel.innerHTML = `
                 <div class="tool-settings-panel">
                     <div class="settings-grid">
@@ -1091,36 +1102,45 @@ window.PdfEngine = (function () {
                     const doc = await window.PDFLib.PDFDocument.load(srcBytes);
                     const type = panel.querySelector('#wm-type').value;
                     const opacity = parseInt(panel.querySelector('#wm-op').value, 10) / 100;
-                    const angle = parseInt(panel.querySelector('#wm-ang').value, 10) || 0;
+                    const angleRaw = parseInt(panel.querySelector('#wm-ang').value, 10);
+                    const angle = Number.isNaN(angleRaw) ? 0 : angleRaw;
+                    const rad = angle * Math.PI / 180;
+                    const cosA = Math.cos(rad), sinA = Math.sin(rad);
                     const tile = panel.querySelector('#wm-tile').checked;
                     const pages = doc.getPages();
                     if (type === 'image') {
                         if (!wmImgFile) throw new Error('Please choose a PNG or JPG logo image.');
                         const buf = await readAsArrayBuffer(wmImgFile);
-                        const img = wmImgFile.type === 'image/png' ? await doc.embedPng(buf) : await doc.embedJpg(buf);
+                        const img = isPngFile(wmImgFile) ? await doc.embedPng(buf) : await doc.embedJpg(buf);
                         const szPct = Math.max(10, parseInt(panel.querySelector('#wm-size').value, 10) || 40);
                         pages.forEach(p => {
                             const { width, height } = p.getSize();
                             const w = width * (szPct / 150);
                             const h = (img.height / img.width) * w;
-                            p.drawImage(img, { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h, opacity, rotate: window.PDFLib.degrees(angle) });
+                            // Pivot around page center so rotated logo stays centered
+                            const dx = (w * cosA - h * sinA) / 2;
+                            const dy = (w * sinA + h * cosA) / 2;
+                            p.drawImage(img, { x: width / 2 - dx, y: height / 2 - dy, width: w, height: h, opacity, rotate: window.PDFLib.degrees(angle) });
                         });
                     } else {
                         const font = await doc.embedFont(window.PDFLib.StandardFonts.HelveticaBold);
-                        const text = panel.querySelector('#wm-text').value || 'WATERMARK';
-                        const size = parseInt(panel.querySelector('#wm-size').value, 10) || 44;
+                        const text = safePdfText(panel.querySelector('#wm-text').value || 'WATERMARK');
+                        const size = Math.max(10, Math.min(140, parseInt(panel.querySelector('#wm-size').value, 10) || 44));
                         const [r, g, b] = hexToRgb(panel.querySelector('#wm-col').value);
                         pages.forEach(p => {
                             const { width, height } = p.getSize();
                             const tw = font.widthOfTextAtSize(text, size);
                             if (tile) {
+                                const stepX = Math.max(120, tw * 0.65 + 90);
                                 for (let y = 40; y < height; y += size * 4) {
-                                    for (let x = -20; x < width; x += tw + 90) {
+                                    for (let x = -20; x < width; x += stepX) {
                                         p.drawText(text, { x, y, size: size * 0.65, font, opacity, color: window.PDFLib.rgb(r, g, b), rotate: window.PDFLib.degrees(angle) });
                                     }
                                 }
                             } else {
-                                p.drawText(text, { x: (width - tw * 0.7) / 2, y: height / 2 - size / 2, size, font, opacity, color: window.PDFLib.rgb(r, g, b), rotate: window.PDFLib.degrees(angle) });
+                                const dx = (tw * cosA - size * 0.7 * sinA) / 2;
+                                const dy = (tw * sinA + size * 0.7 * cosA) / 2;
+                                p.drawText(text, { x: width / 2 - dx, y: height / 2 - dy, size, font, opacity, color: window.PDFLib.rgb(r, g, b), rotate: window.PDFLib.degrees(angle) });
                             }
                         });
                     }
@@ -1145,7 +1165,7 @@ window.PdfEngine = (function () {
         const resultEl = document.createElement('div');
 
         const dzWrap = createDropzone(cfg, async (files) => {
-            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile);
+            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile); imgData = null;
             prog.show('Rendering PDF preview...', 30);
             try {
                 await window.LibLoader.load('pdfjs', 'pdfLib');
@@ -1237,13 +1257,13 @@ window.PdfEngine = (function () {
                             const font = await doc.embedFont(window.PDFLib.StandardFonts.HelveticaBold);
                             const sz = parseInt(panel.querySelector('#ov-size').value, 10) || 20;
                             const [r, g, b] = hexToRgb(panel.querySelector('#ov-col').value);
-                            pg.drawText(panel.querySelector('#ov-text').value, {
+                            pg.drawText(safePdfText(panel.querySelector('#ov-text').value), {
                                 x: placeX * width, y: height - placeY * height, size: sz, font, color: window.PDFLib.rgb(r, g, b),
                             });
                         } else {
                             if (!imgData) throw new Error('Please upload an image or signature first.');
                             const buf = await readAsArrayBuffer(imgData.file);
-                            const emb = imgData.file.type === 'image/png' ? await doc.embedPng(buf) : await doc.embedJpg(buf);
+                            const emb = isPngFile(imgData.file) ? await doc.embedPng(buf) : await doc.embedJpg(buf);
                             const w = width * (parseInt(panel.querySelector('#ov-w').value, 10) / 100);
                             const h = (emb.height / emb.width) * w;
                             pg.drawImage(emb, {
@@ -1283,16 +1303,18 @@ window.PdfEngine = (function () {
                 try {
                     await window.LibLoader.load('pdfLib');
                     const doc = await window.PDFLib.PDFDocument.load(srcBytes);
-                    const t = parseFloat(panel.querySelector('#cr-t').value || 0) * MM_TO_PT;
-                    const r = parseFloat(panel.querySelector('#cr-r').value || 0) * MM_TO_PT;
-                    const b = parseFloat(panel.querySelector('#cr-b').value || 0) * MM_TO_PT;
-                    const l = parseFloat(panel.querySelector('#cr-l').value || 0) * MM_TO_PT;
+                    const t = Math.max(0, parseFloat(panel.querySelector('#cr-t').value || 0) * MM_TO_PT);
+                    const r = Math.max(0, parseFloat(panel.querySelector('#cr-r').value || 0) * MM_TO_PT);
+                    const b = Math.max(0, parseFloat(panel.querySelector('#cr-b').value || 0) * MM_TO_PT);
+                    const l = Math.max(0, parseFloat(panel.querySelector('#cr-l').value || 0) * MM_TO_PT);
                     doc.getPages().forEach(p => {
                         const { width, height } = p.getSize();
-                        const nw = Math.max(20, width - l - r);
-                        const nh = Math.max(20, height - t - b);
-                        p.setCropBox(l, b, nw, nh);
-                        p.setMediaBox(l, b, nw, nh);
+                        const cl = Math.min(l, Math.max(0, width - 20));
+                        const cb = Math.min(b, Math.max(0, height - 20));
+                        const nw = Math.max(20, width - cl - r);
+                        const nh = Math.max(20, height - t - cb);
+                        p.setCropBox(cl, cb, nw, nh);
+                        p.setMediaBox(cl, cb, nw, nh);
                     });
                     const out = await doc.save();
                     prog.hide(); trackProcess(cfg.slug);
@@ -1461,7 +1483,9 @@ window.PdfEngine = (function () {
         let srcFile = null, srcBytes = null, pdfJs = null, curPage = 1, boxes = {};
         const statusEl = document.createElement('div'), prog = createProgress(), panel = document.createElement('div'), stage = document.createElement('div'), resultEl = document.createElement('div');
         stage.className = 'preview-stage'; stage.style.display = 'none';
+        let activeMouseUp = null;
         const dzWrap = createDropzone(cfg, async (files) => {
+            if (activeMouseUp) { window.removeEventListener('mouseup', activeMouseUp); activeMouseUp = null; }
             srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile); boxes = {};
             prog.show('Loading PDF...', 30);
             try {
@@ -1513,7 +1537,7 @@ window.PdfEngine = (function () {
                     const cy = (e.clientY - r.top) * (canvas.height / r.height);
                     paintOverlay({ x: Math.min(startX, cx), y: Math.min(startY, cy), w: Math.abs(cx - startX), h: Math.abs(cy - startY) });
                 });
-                window.addEventListener('mouseup', (e) => {
+                activeMouseUp = (e) => {
                     if (!drawing) return; drawing = false;
                     const r = canvas.getBoundingClientRect();
                     const cx = (e.clientX - r.left) * (canvas.width / r.width);
@@ -1524,7 +1548,8 @@ window.PdfEngine = (function () {
                         boxes[curPage].push({ x: Math.min(startX, cx) / canvas.width, y: Math.min(startY, cy) / canvas.height, w: w / canvas.width, h: h / canvas.height });
                     }
                     paintOverlay();
-                });
+                };
+                window.addEventListener('mouseup', activeMouseUp);
                 panel.querySelector('#rd-prev').addEventListener('click', () => { if (curPage > 1) { curPage--; renderPage(); } });
                 panel.querySelector('#rd-next').addEventListener('click', () => { if (curPage < pdfJs.numPages) { curPage++; renderPage(); } });
                 panel.querySelector('#rd-clear').addEventListener('click', () => { boxes[curPage] = []; paintOverlay(); });
@@ -1949,7 +1974,9 @@ window.PdfEngine = (function () {
                         if (i > 0) pdf.addPage([960, 540], 'landscape');
                         const xml = await zip.files[slideKeys[i]].async('string');
                         const docXml = new DOMParser().parseFromString(xml, 'application/xml');
-                        const texts = Array.from(docXml.getElementsByTagName('a:t')).map(n => n.textContent.trim()).filter(Boolean);
+                        let nodes = Array.from(docXml.getElementsByTagName('a:t'));
+                        if (!nodes.length) nodes = Array.from(docXml.getElementsByTagNameNS('*', 't'));
+                        const texts = nodes.map(n => (n.textContent || '').trim()).filter(Boolean);
                         pdf.setFillColor(248, 250, 252); pdf.rect(0, 0, 960, 540, 'F');
                         pdf.setFillColor(37, 99, 235); pdf.rect(0, 0, 960, 10, 'F');
                         pdf.setFontSize(22); pdf.setTextColor(23, 32, 51);

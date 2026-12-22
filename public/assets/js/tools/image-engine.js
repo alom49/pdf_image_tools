@@ -2,7 +2,7 @@
 window.ImageEngine = (function () {
     'use strict';
 
-    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsArrayBuffer, readAsDataURL, loadImage, canvasToBlob, renderResultCard, trackProcess, alertHtml, downloadBlob, canvasToBmpBlob, buildIcoBlob } = window.ToolUI;
+    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsArrayBuffer, readAsDataURL, loadImage, canvasToBlob, renderResultCard, trackProcess, alertHtml, downloadBlob, canvasToBmpBlob, buildIcoBlob, copyText } = window.ToolUI;
 
     function imageToCanvas(img, w = img.naturalWidth, h = img.naturalHeight, bg = null) {
         const c = document.createElement('canvas');
@@ -318,8 +318,8 @@ window.ImageEngine = (function () {
             const draw = () => {
                 const ctx = canvas.getContext('2d');
                 if (kind === 'resize') {
-                    const nw = Math.max(1, parseInt(panel.querySelector('#t-w').value, 10) || w0);
-                    const nh = Math.max(1, parseInt(panel.querySelector('#t-h').value, 10) || h0);
+                    const nw = Math.min(8000, Math.max(1, parseInt(panel.querySelector('#t-w').value, 10) || w0));
+                    const nh = Math.min(8000, Math.max(1, parseInt(panel.querySelector('#t-h').value, 10) || h0));
                     canvas.width = nw; canvas.height = nh;
                     ctx.drawImage(srcImg, 0, 0, nw, nh);
                 } else if (kind === 'rotate') {
@@ -339,11 +339,21 @@ window.ImageEngine = (function () {
                     ctx.scale(fh ? -1 : 1, fv ? -1 : 1);
                     ctx.drawImage(srcImg, 0, 0);
                 } else if (kind === 'border') {
-                    const bw = parseInt(panel.querySelector('#t-bw').value, 10) || 20;
+                    const bw = Math.max(1, Math.min(200, parseInt(panel.querySelector('#t-bw').value, 10) || 20));
                     const bc = panel.querySelector('#t-bc').value;
+                    const br = Math.max(0, Math.min(Math.floor(Math.min(w0, h0) / 2), parseInt(panel.querySelector('#t-br').value, 10) || 0));
                     canvas.width = w0 + bw * 2; canvas.height = h0 + bw * 2;
                     ctx.fillStyle = bc; ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    ctx.drawImage(srcImg, bw, bw);
+                    if (br > 0) {
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.roundRect(bw, bw, w0, h0, br);
+                        ctx.clip();
+                        ctx.drawImage(srcImg, bw, bw);
+                        ctx.restore();
+                    } else {
+                        ctx.drawImage(srcImg, bw, bw);
+                    }
                 } else if (kind === 'rounded') {
                     const circle = panel.querySelector('#t-circle').checked;
                     const r = parseInt(panel.querySelector('#t-rad').value, 10) || 0;
@@ -364,6 +374,7 @@ window.ImageEngine = (function () {
                     const id = ctx.getImageData(0, 0, w0, h0);
                     const out = ctx.createImageData(w0, h0);
                     const s = id.data, d = out.data;
+                    d.set(s);
                     const k = [0, -str, 0, -str, 1 + 4 * str, -str, 0, -str, 0];
                     for (let y = 1; y < h0 - 1; y++) {
                         for (let x = 1; x < w0 - 1; x++) {
@@ -397,8 +408,16 @@ window.ImageEngine = (function () {
 
             if (kind === 'resize') {
                 const wI = panel.querySelector('#t-w'), hI = panel.querySelector('#t-h'), lk = panel.querySelector('#t-lock');
-                wI.addEventListener('input', () => { if (lk.checked) hI.value = Math.round((parseFloat(wI.value) || 1) * (h0 / w0)); draw(); });
-                hI.addEventListener('input', () => { if (lk.checked) wI.value = Math.round((parseFloat(hI.value) || 1) * (w0 / h0)); draw(); });
+                wI.addEventListener('input', () => {
+                    const v = parseFloat(wI.value);
+                    if (lk.checked && Number.isFinite(v) && v > 0) hI.value = Math.min(8000, Math.max(1, Math.round(v * (h0 / w0))));
+                    draw();
+                });
+                hI.addEventListener('input', () => {
+                    const v = parseFloat(hI.value);
+                    if (lk.checked && Number.isFinite(v) && v > 0) wI.value = Math.min(8000, Math.max(1, Math.round(v * (w0 / h0))));
+                    draw();
+                });
             }
             panel.querySelectorAll('input, select').forEach(el => el.addEventListener('input', draw));
             panel.querySelectorAll('[data-ang]').forEach(b => b.addEventListener('click', () => { panel.querySelector('#t-deg').value = b.dataset.ang; draw(); }));
@@ -630,19 +649,20 @@ window.ImageEngine = (function () {
             const d = ctx.getImageData(0, 0, c.width, c.height).data;
             const step = Math.max(4, Math.floor((d.length / 4) / 2500)) * 4;
             for (let i = 0; i < d.length; i += step) {
-                const hex = '#' + [d[i], d[i + 1], d[i + 2]].map(v => (Math.round(v / 16) * 16).toString(16).padStart(2, '0')).join('').slice(0, 6);
-                if (hex.length === 7) bins[hex] = (bins[hex] || 0) + 1;
+                const hex = '#' + [d[i], d[i + 1], d[i + 2]].map(v => Math.min(240, Math.round(v / 16) * 16).toString(16).padStart(2, '0')).join('');
+                bins[hex] = (bins[hex] || 0) + 1;
             }
             const top = Object.entries(bins).sort((a, b) => b[1] - a[1]).slice(0, 8).map(x => x[0]);
             panel.innerHTML = `<div class="tool-settings-panel"><div id="cp-picked" style="font-weight:700;">Click any pixel on the image below to pick its color.</div><h4 style="margin:12px 0 6px;">Dominant Palette (click to copy)</h4><div class="color-swatch-grid">${top.map(h => `<div class="color-swatch" data-hex="${h}"><span class="swatch-dot" style="background:${h}"></span>${h.toUpperCase()}</div>`).join('')}</div></div>`;
-            panel.querySelectorAll('[data-hex]').forEach(sw => sw.addEventListener('click', async () => { await navigator.clipboard.writeText(sw.dataset.hex); window.showToast('Copied ' + sw.dataset.hex); }));
+            panel.querySelectorAll('[data-hex]').forEach(sw => sw.addEventListener('click', () => copyText(sw.dataset.hex.toUpperCase(), 'Copied ' + sw.dataset.hex.toUpperCase())));
             c.addEventListener('click', (e) => {
                 const r = c.getBoundingClientRect();
-                const p = ctx.getImageData(Math.floor((e.clientX - r.left) * c.width / r.width), Math.floor((e.clientY - r.top) * c.height / r.height), 1, 1).data;
+                const cx = Math.max(0, Math.min(c.width - 1, Math.floor((e.clientX - r.left) * c.width / r.width)));
+                const cy = Math.max(0, Math.min(c.height - 1, Math.floor((e.clientY - r.top) * c.height / r.height)));
+                const p = ctx.getImageData(cx, cy, 1, 1).data;
                 const hex = '#' + [p[0], p[1], p[2]].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
                 panel.querySelector('#cp-picked').innerHTML = `<span class="swatch-dot" style="display:inline-block;vertical-align:middle;background:${hex};margin-right:8px;"></span>${hex} · rgb(${p[0]}, ${p[1]}, ${p[2]})`;
-                navigator.clipboard?.writeText(hex);
-                window.showToast('Copied ' + hex);
+                copyText(hex, 'Copied ' + hex);
             });
             trackProcess(cfg.slug);
         });
@@ -659,22 +679,22 @@ window.ImageEngine = (function () {
                     <label><strong>Data URI</strong></label><textarea class="code-output" rows="6" readonly>${esc(dataUrl)}</textarea>
                     <div class="tool-actions-bar"><button class="btn btn-primary" id="b64-cp">Copy Data URI</button><button class="btn btn-outline" id="b64-img">Copy &lt;img&gt; Tag</button></div>
                 </div>`;
-                out.querySelector('#b64-cp').addEventListener('click', () => { navigator.clipboard.writeText(dataUrl); window.showToast('Copied Data URI'); });
-                out.querySelector('#b64-img').addEventListener('click', () => { navigator.clipboard.writeText(`<img src="${dataUrl}" alt="image">`); window.showToast('Copied HTML tag'); });
+                out.querySelector('#b64-cp').addEventListener('click', () => copyText(dataUrl, 'Copied Data URI'));
+                out.querySelector('#b64-img').addEventListener('click', () => copyText(`<img src="${dataUrl}" alt="image">`, 'Copied HTML tag'));
             });
             root.innerHTML = ''; root.append(dzWrap, out);
         } else {
             root.innerHTML = `<div class="form-group"><label>Paste Base64 String or Data URI</label><textarea id="b64-in" class="code-output" rows="7" placeholder="data:image/png;base64,..."></textarea></div>
                 <div class="tool-actions-bar"><button class="btn btn-primary btn-lg" id="b64-go">Decode Image</button></div><div id="b64-out"></div>`;
             root.querySelector('#b64-go').addEventListener('click', async () => {
-                let raw = root.querySelector('#b64-in').value.trim();
+                let raw = root.querySelector('#b64-in').value.replace(/\s+/g, '');
                 if (!raw) return;
                 if (!raw.startsWith('data:')) raw = 'data:image/png;base64,' + raw;
                 try {
                     const img = await loadImage(raw);
                     const blob = await canvasToBlob(imageToCanvas(img), 'image/png');
                     trackProcess(cfg.slug);
-                    renderResultCard(root.querySelector('#b64-out'), { title: `Decoded ${img.naturalWidth} × ${img.naturalHeight}px`, blob, filename: 'decoded.png', previewHtml: `<img src="${raw}" alt="Decoded">` });
+                    renderResultCard(root.querySelector('#b64-out'), { title: `Decoded ${img.naturalWidth} × ${img.naturalHeight}px`, blob, filename: 'decoded.png', previewHtml: `<img src="${esc(raw)}" alt="Decoded">` });
                 } catch (err) { root.querySelector('#b64-out').innerHTML = alertHtml('error', 'Invalid Base64 image data.'); }
             });
         }
@@ -787,24 +807,39 @@ window.ImageEngine = (function () {
                 <div class="form-group"><label for="qr-bg">Background Color</label><input id="qr-bg" type="color" class="form-control" value="#ffffff" style="height:40px;padding:3px;"></div>
                 <div class="form-group"><label for="qr-sz">Size (px)</label><input id="qr-sz" type="number" class="form-control" value="512" min="128" max="2048"></div>
             </div>
+            <div id="qr-err"></div>
             <div class="preview-stage"><canvas id="qr-cvs" width="300" height="300"></canvas></div>
             <div class="tool-actions-bar"><button class="btn btn-primary" id="qr-png">↓ Download PNG</button><button class="btn btn-outline" id="qr-svg">↓ Download SVG</button></div>`;
         const render = () => {
+            const errEl = root.querySelector('#qr-err'); errEl.innerHTML = '';
             const val = root.querySelector('#qr-text').value || ' ';
             const fg = root.querySelector('#qr-fg').value, bg = root.querySelector('#qr-bg').value;
-            const qr = window.qrcode(0, 'M'); qr.addData(val); qr.make();
-            const n = qr.getModuleCount(), sz = Math.max(128, parseInt(root.querySelector('#qr-sz').value, 10) || 512);
-            const cell = sz / (n + 4), cvs = root.querySelector('#qr-cvs');
-            cvs.width = cvs.height = sz;
-            const ctx = cvs.getContext('2d'); ctx.fillStyle = bg; ctx.fillRect(0, 0, sz, sz);
-            ctx.fillStyle = fg;
-            for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) ctx.fillRect(Math.floor((c + 2) * cell), Math.floor((r + 2) * cell), Math.ceil(cell), Math.ceil(cell));
-            return qr;
+            try {
+                const qr = window.qrcode(0, 'M'); qr.addData(val); qr.make();
+                const n = qr.getModuleCount(), sz = Math.min(2048, Math.max(128, parseInt(root.querySelector('#qr-sz').value, 10) || 512));
+                const cell = sz / (n + 4), cvs = root.querySelector('#qr-cvs');
+                cvs.width = cvs.height = sz;
+                const ctx = cvs.getContext('2d'); ctx.fillStyle = bg; ctx.fillRect(0, 0, sz, sz);
+                ctx.fillStyle = fg;
+                for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) ctx.fillRect(Math.floor((c + 2) * cell), Math.floor((r + 2) * cell), Math.ceil(cell), Math.ceil(cell));
+                return { qr, fg, bg, n };
+            } catch (err) {
+                errEl.innerHTML = alertHtml('warning', 'Text is too long to encode into a standard QR code.');
+                return null;
+            }
+        };
+        const buildColoredSvg = ({ qr, fg, bg, n }) => {
+            const cell = 8, margin = 2, dim = (n + margin * 2) * cell;
+            let rects = `<rect width="${dim}" height="${dim}" fill="${esc(bg)}"/>`;
+            for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+                if (qr.isDark(r, c)) rects += `<rect x="${(c + margin) * cell}" y="${(r + margin) * cell}" width="${cell}" height="${cell}" fill="${esc(fg)}"/>`;
+            }
+            return `<svg xmlns="http://www.w3.org/2000/svg" width="${dim}" height="${dim}" viewBox="0 0 ${dim} ${dim}">${rects}</svg>`;
         };
         root.querySelectorAll('input').forEach(i => i.addEventListener('input', render));
         render();
-        root.querySelector('#qr-png').addEventListener('click', async () => { trackProcess(cfg.slug); downloadBlob(await canvasToBlob(root.querySelector('#qr-cvs'), 'image/png'), 'qrcode.png'); });
-        root.querySelector('#qr-svg').addEventListener('click', () => { const qr = render(); trackProcess(cfg.slug); downloadBlob(new Blob([qr.createSvgTag(8, 2)], { type: 'image/svg+xml' }), 'qrcode.svg'); });
+        root.querySelector('#qr-png').addEventListener('click', async () => { if (!render()) return; trackProcess(cfg.slug); downloadBlob(await canvasToBlob(root.querySelector('#qr-cvs'), 'image/png'), 'qrcode.png'); });
+        root.querySelector('#qr-svg').addEventListener('click', () => { const res = render(); if (!res) return; trackProcess(cfg.slug); downloadBlob(new Blob([buildColoredSvg(res)], { type: 'image/svg+xml' }), 'qrcode.svg'); });
     }
 
     async function mountBarcode(root, cfg) {
@@ -818,19 +853,23 @@ window.ImageEngine = (function () {
             <div id="bc-err"></div>
             <div class="preview-stage"><svg id="bc-svg"></svg></div>
             <div class="tool-actions-bar"><button class="btn btn-primary" id="bc-png">↓ Download PNG</button><button class="btn btn-outline" id="bc-dlsvg">↓ Download SVG</button></div>`;
+        let lastOk = false;
         const render = () => {
             root.querySelector('#bc-err').innerHTML = '';
+            lastOk = false;
             try {
                 window.JsBarcode('#bc-svg', root.querySelector('#bc-val').value || '123456', { format: root.querySelector('#bc-fmt').value, lineColor: root.querySelector('#bc-fg').value, background: '#ffffff', displayValue: true });
+                lastOk = true;
             } catch (e) { root.querySelector('#bc-err').innerHTML = alertHtml('warning', 'Input does not match selected barcode format requirements.'); }
         };
         root.querySelectorAll('input,select').forEach(el => el.addEventListener('input', render));
         render();
-        root.querySelector('#bc-dlsvg').addEventListener('click', () => { trackProcess(cfg.slug); downloadBlob(new Blob([root.querySelector('#bc-svg').outerHTML], { type: 'image/svg+xml' }), 'barcode.svg'); });
+        root.querySelector('#bc-dlsvg').addEventListener('click', () => { if (!lastOk) return; trackProcess(cfg.slug); downloadBlob(new Blob([root.querySelector('#bc-svg').outerHTML], { type: 'image/svg+xml' }), 'barcode.svg'); });
         root.querySelector('#bc-png').addEventListener('click', async () => {
+            if (!lastOk) return;
             const svgStr = new XMLSerializer().serializeToString(root.querySelector('#bc-svg'));
             const img = await loadImage('data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgStr))));
-            downloadBlob(await canvasToBlob(imageToCanvas(img, img.width * 2, img.height * 2, '#fff'), 'image/png'), 'barcode.png');
+            downloadBlob(await canvasToBlob(imageToCanvas(img, Math.max(1, img.width * 2), Math.max(1, img.height * 2), '#fff'), 'image/png'), 'barcode.png');
             trackProcess(cfg.slug);
         });
     }
@@ -871,6 +910,7 @@ window.ImageEngine = (function () {
                 <div class="form-group"><label>Background Image (optional)</label><input id="th-bg" type="file" class="form-control" accept="image/*"></div>
                 <div class="form-group"><label>Primary Color</label><input id="th-c1" type="color" class="form-control" value="#2563EB" style="height:40px;padding:3px;"></div>
             </div>
+            <div id="th-err"></div>
             <div class="preview-stage"><canvas id="th-cvs" width="1280" height="720" style="max-width:100%;height:auto;"></canvas></div>
             <div class="tool-actions-bar"><button class="btn btn-primary" id="th-dl">↓ Download Thumbnail (1280×720)</button></div>`;
         const c = root.querySelector('#th-cvs');
@@ -884,7 +924,16 @@ window.ImageEngine = (function () {
             ctx.font = 'bold 84px Plus Jakarta Sans, sans-serif'; ctx.fillText(root.querySelector('#th-h').value, 640, 340, 1140);
             ctx.font = '500 38px Inter, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillText(root.querySelector('#th-s').value, 640, 420, 1000);
         };
-        root.querySelector('#th-bg').addEventListener('change', async (e) => { bgImg = e.target.files[0] ? await loadImage(await readAsDataURL(e.target.files[0])) : null; draw(); });
+        root.querySelector('#th-bg').addEventListener('change', async (e) => {
+            root.querySelector('#th-err').innerHTML = '';
+            try {
+                bgImg = e.target.files[0] ? await loadImage(await readAsDataURL(e.target.files[0])) : null;
+            } catch (_) {
+                bgImg = null;
+                root.querySelector('#th-err').innerHTML = alertHtml('error', 'Could not decode selected background image.');
+            }
+            draw();
+        });
         root.querySelectorAll('input').forEach(i => i.addEventListener('input', draw));
         draw();
         root.querySelector('#th-dl').addEventListener('click', async () => { trackProcess(cfg.slug); downloadBlob(await canvasToBlob(c, 'image/jpeg', 0.94), 'thumbnail-1280x720.jpg'); });
@@ -905,7 +954,8 @@ window.ImageEngine = (function () {
             const c = document.createElement('canvas'); preview.innerHTML = ''; preview.appendChild(c);
             const draw = () => {
                 const cols = parseInt(panel.querySelector('#cl-cols').value, 10);
-                const gap = parseInt(panel.querySelector('#cl-gap').value, 10) || 0;
+                const gapRaw = parseInt(panel.querySelector('#cl-gap').value, 10);
+                const gap = Number.isNaN(gapRaw) ? 0 : Math.max(0, Math.min(80, gapRaw));
                 const rows = Math.ceil(imgs.length / cols), cell = 420;
                 c.width = cols * cell + (cols + 1) * gap; c.height = rows * cell + (rows + 1) * gap;
                 const ctx = c.getContext('2d'); ctx.fillStyle = panel.querySelector('#cl-bg').value; ctx.fillRect(0, 0, c.width, c.height);

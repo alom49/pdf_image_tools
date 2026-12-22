@@ -17,6 +17,7 @@ class Mailer
 
         // Clean header injection characters
         $subject = str_replace(["\r", "\n"], ' ', $subject);
+        $fromName = str_replace(["\r", "\n"], ' ', $fromName);
         $replyTo = filter_var($replyTo, FILTER_VALIDATE_EMAIL) ? $replyTo : '';
 
         if (!empty($smtp['enabled']) && !empty($smtp['host']) && !empty($smtp['username'])) {
@@ -63,11 +64,12 @@ class Mailer
 
         try {
             $read();
-            $cmd('EHLO ' . ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+            $ehloHost = preg_replace('/[^a-zA-Z0-9.\-]/', '', explode(':', (string) ($_SERVER['HTTP_HOST'] ?? 'localhost'))[0]) ?: 'localhost';
+            $cmd('EHLO ' . $ehloHost);
             if ($enc === 'tls') {
                 $cmd('STARTTLS');
                 stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
-                $cmd('EHLO ' . ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+                $cmd('EHLO ' . $ehloHost);
             }
             $cmd('AUTH LOGIN');
             $cmd(base64_encode((string) $smtp['username']));

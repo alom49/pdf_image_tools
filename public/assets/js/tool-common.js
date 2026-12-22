@@ -331,10 +331,37 @@ window.ToolUI = (function () {
         return new Blob([buf], { type: 'image/x-icon' });
     }
 
+    async function copyText(text, successMsg = 'Copied to clipboard') {
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                if (window.showToast) window.showToast(successMsg);
+                return true;
+            }
+        } catch (_) {}
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            if (ok) {
+                if (window.showToast) window.showToast(successMsg);
+                return true;
+            }
+        } catch (_) {}
+        if (window.showToast) window.showToast('Copy failed — please select and copy manually.');
+        return false;
+    }
+
     return {
         esc, formatBytes, baseName, extOf, validateFiles, downloadBlob,
         trackProcess, alertHtml, createDropzone, createProgress,
         readAsArrayBuffer, readAsDataURL, loadImage, canvasToBlob,
         renderResultCard, parsePageRanges, blobFromPdfBytes, canvasToBmpBlob, buildIcoBlob,
+        copyText,
     };
 })();

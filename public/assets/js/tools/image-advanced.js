@@ -2,7 +2,7 @@
 window.ImageAdvancedEngine = (function () {
     'use strict';
 
-    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsDataURL, loadImage, canvasToBlob, renderResultCard, trackProcess, alertHtml, downloadBlob } = window.ToolUI;
+    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsDataURL, loadImage, canvasToBlob, renderResultCard, trackProcess, alertHtml, downloadBlob, copyText } = window.ToolUI;
 
     const hexToRgbArr = (hex) => {
         const c = String(hex || '#000000').replace('#', '');
@@ -69,11 +69,13 @@ window.ImageAdvancedEngine = (function () {
     async function mountPixelate(root, cfg) {
         const panel = document.createElement('div'), preview = document.createElement('div'), resultEl = document.createElement('div');
         preview.className = 'preview-stage'; preview.style.display = 'none';
+        let activePointerUp = null;
         const dzWrap = createDropzone(cfg, async (files) => {
+            if (activePointerUp) { window.removeEventListener('pointerup', activePointerUp); activePointerUp = null; }
             const f = files[0], img = await loadImage(await readAsDataURL(f));
             const base = document.createElement('canvas'); base.width = img.naturalWidth; base.height = img.naturalHeight;
             base.getContext('2d').drawImage(img, 0, 0);
-            const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.style.cursor = 'crosshair';
+            const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.style.cursor = 'crosshair'; c.style.touchAction = 'none';
             preview.innerHTML = ''; preview.appendChild(c); preview.style.display = 'block';
             const boxes = [];
             panel.innerHTML = `<div class="tool-settings-panel">
@@ -113,14 +115,19 @@ window.ImageAdvancedEngine = (function () {
             };
             let dragging = false, sx = 0, sy = 0;
             const pt = (e) => { const r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height }; };
-            c.addEventListener('mousedown', (e) => { dragging = true; const p = pt(e); sx = p.x; sy = p.y; });
-            c.addEventListener('mousemove', (e) => { if (!dragging) return; const p = pt(e); redraw({ x: Math.min(sx, p.x), y: Math.min(sy, p.y), w: Math.abs(p.x - sx), h: Math.abs(p.y - sy) }); });
-            window.addEventListener('mouseup', (e) => {
+            c.addEventListener('pointerdown', (e) => {
+                dragging = true;
+                try { c.setPointerCapture(e.pointerId); } catch (_) {}
+                const p = pt(e); sx = p.x; sy = p.y;
+            });
+            c.addEventListener('pointermove', (e) => { if (!dragging) return; const p = pt(e); redraw({ x: Math.min(sx, p.x), y: Math.min(sy, p.y), w: Math.abs(p.x - sx), h: Math.abs(p.y - sy) }); });
+            activePointerUp = (e) => {
                 if (!dragging) return; dragging = false; const p = pt(e);
                 const w = Math.abs(p.x - sx), h = Math.abs(p.y - sy);
                 if (w > 4 && h > 4) boxes.push({ x: Math.min(sx, p.x), y: Math.min(sy, p.y), w, h });
                 redraw();
-            });
+            };
+            window.addEventListener('pointerup', activePointerUp);
             panel.querySelector('#px-str').addEventListener('input', e => { panel.querySelector('#px-sv').textContent = e.target.value; redraw(); });
             panel.querySelector('#px-mode').addEventListener('change', () => redraw());
             panel.querySelector('#px-undo').addEventListener('click', () => { boxes.pop(); redraw(); });
@@ -150,8 +157,8 @@ window.ImageAdvancedEngine = (function () {
                 <div class="tool-actions-bar"><button type="button" class="btn btn-primary btn-lg" id="gs-go">Split &amp; Download ZIP</button></div>
             </div>`;
             const drawGrid = () => {
-                const cols = Math.max(1, parseInt(panel.querySelector('#gs-cols').value, 10) || 3);
-                const rows = Math.max(1, parseInt(panel.querySelector('#gs-rows').value, 10) || 3);
+                const cols = Math.min(10, Math.max(1, parseInt(panel.querySelector('#gs-cols').value, 10) || 3));
+                const rows = Math.min(10, Math.max(1, parseInt(panel.querySelector('#gs-rows').value, 10) || 3));
                 c.width = img.naturalWidth; c.height = img.naturalHeight;
                 const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
                 ctx.strokeStyle = '#2563EB'; ctx.lineWidth = Math.max(2, c.width / 220); ctx.setLineDash([8, 6]);
@@ -162,8 +169,8 @@ window.ImageAdvancedEngine = (function () {
             panel.querySelectorAll('input').forEach(i => i.addEventListener('input', drawGrid)); drawGrid();
             panel.querySelector('#gs-go').addEventListener('click', async () => {
                 await window.LibLoader.load('jszip');
-                const cols = Math.max(1, parseInt(panel.querySelector('#gs-cols').value, 10) || 3);
-                const rows = Math.max(1, parseInt(panel.querySelector('#gs-rows').value, 10) || 3);
+                const cols = Math.min(10, Math.max(1, parseInt(panel.querySelector('#gs-cols').value, 10) || 3));
+                const rows = Math.min(10, Math.max(1, parseInt(panel.querySelector('#gs-rows').value, 10) || 3));
                 const ext = panel.querySelector('#gs-fmt').value;
                 const mime = ext === 'jpg' ? 'image/jpeg' : 'image/png';
                 const tw = Math.floor(img.naturalWidth / cols), th = Math.floor(img.naturalHeight / rows);
@@ -184,7 +191,13 @@ window.ImageAdvancedEngine = (function () {
     async function mountSpriteSheet(root, cfg) {
         const out = document.createElement('div');
         const dzWrap = createDropzone(cfg, async (files) => {
-            const imgs = await Promise.all(files.map(async f => ({ name: baseName(f.name).replace(/[^a-z0-9\-_]/gi, '-').toLowerCase(), img: await loadImage(await readAsDataURL(f)) })));
+            const seenNames = {};
+            const imgs = await Promise.all(files.map(async f => {
+                const rawName = baseName(f.name).replace(/[^a-z0-9\-_]/gi, '-').toLowerCase() || 'item';
+                seenNames[rawName] = (seenNames[rawName] || 0) + 1;
+                const uniqueName = seenNames[rawName] > 1 ? `${rawName}-${seenNames[rawName]}` : rawName;
+                return { name: uniqueName, img: await loadImage(await readAsDataURL(f)) };
+            }));
             const pad = 8;
             let totalW = pad, maxH = 0;
             imgs.forEach(it => { totalW += it.img.naturalWidth + pad; maxH = Math.max(maxH, it.img.naturalHeight + pad * 2); });
@@ -208,7 +221,7 @@ window.ImageAdvancedEngine = (function () {
                 </div>
             </div>`;
             out.querySelector('#sp-dl').addEventListener('click', () => downloadBlob(blob, 'sprite.png'));
-            out.querySelector('#sp-cp').addEventListener('click', () => { navigator.clipboard.writeText(css); window.showToast('CSS copied'); });
+            out.querySelector('#sp-cp').addEventListener('click', () => copyText(css, 'CSS copied'));
         });
         root.innerHTML = ''; root.append(dzWrap, out);
     }
@@ -237,24 +250,27 @@ window.ImageAdvancedEngine = (function () {
                 opt = opt.replace(/<metadata[\s\S]*?<\/metadata>/gi, '').replace(/<title[\s\S]*?<\/title>/gi, '').replace(/<desc[\s\S]*?<\/desc>/gi, '');
                 opt = opt.replace(/\s+(xmlns:(inkscape|sodipodi|sketch|serif|dc|cc|rdf)|inkscape:\w+|sodipodi:\w+|data-name)="[^"]*"/gi, '');
             }
-            const prec = Math.max(0, Math.min(5, parseInt(root.querySelector('#sv-prec').value, 10) || 2));
+            const precRaw = parseInt(root.querySelector('#sv-prec').value, 10);
+            const prec = Number.isNaN(precRaw) ? 2 : Math.max(0, Math.min(5, precRaw));
             opt = opt.replace(/\d+\.\d{3,}/g, m => Number(m).toFixed(prec).replace(/\.?0+$/, ''));
             opt = opt.replace(/\s{2,}/g, ' ').replace(/>\s+</g, '><').replace(/<g\s*><\/g>/gi, '').trim();
             const origBytes = new Blob([raw]).size, outBytes = new Blob([opt]).size;
             const saved = origBytes ? Math.round((1 - outBytes / origBytes) * 100) : 0;
+            const savedLabel = saved > 0 ? `-${saved}%` : (saved === 0 ? '0%' : `+${Math.abs(saved)}%`);
+            const savedColor = saved > 0 ? 'var(--success)' : (saved === 0 ? 'var(--text-subtle)' : 'var(--warning)');
             trackProcess(cfg.slug);
             const outEl = root.querySelector('#sv-out');
             outEl.innerHTML = `<div class="result-box" style="margin-top:16px;">
                 <div class="result-stats">
                     <div class="stat-pill"><small>Original</small><strong>${formatBytes(origBytes)}</strong></div>
                     <div class="stat-pill"><small>Optimized</small><strong>${formatBytes(outBytes)}</strong></div>
-                    <div class="stat-pill"><small>Saved</small><strong style="color:var(--success)">-${saved}%</strong></div>
+                    <div class="stat-pill"><small>Change</small><strong style="color:${savedColor}">${savedLabel}</strong></div>
                 </div>
                 <textarea class="code-output" rows="7" readonly>${esc(opt)}</textarea>
                 <div class="tool-actions-bar"><button class="btn btn-success" id="sv-dl">↓ Download optimized.svg</button><button class="btn btn-outline" id="sv-cp">Copy SVG</button></div>
             </div>`;
             outEl.querySelector('#sv-dl').addEventListener('click', () => downloadBlob(new Blob([opt], { type: 'image/svg+xml' }), 'optimized.svg'));
-            outEl.querySelector('#sv-cp').addEventListener('click', () => { navigator.clipboard.writeText(opt); window.showToast('Optimized SVG copied'); });
+            outEl.querySelector('#sv-cp').addEventListener('click', () => copyText(opt, 'Optimized SVG copied'));
         });
     }
 
@@ -290,7 +306,7 @@ window.ImageAdvancedEngine = (function () {
                 }
                 out.innerHTML = `<div class="tool-settings-panel"><pre style="background:#0F172A;color:#E2E8F0;padding:16px;border-radius:10px;overflow:auto;font-size:8px;line-height:1.05;margin:0;">${esc(txt)}</pre><div class="tool-actions-bar"><button class="btn btn-primary" id="ac-dl">↓ Download .txt</button><button class="btn btn-outline" id="ac-cp">Copy ASCII</button></div></div>`;
                 out.querySelector('#ac-dl').addEventListener('click', () => downloadBlob(new Blob([txt], { type: 'text/plain' }), baseName(f.name) + '-ascii.txt'));
-                out.querySelector('#ac-cp').addEventListener('click', () => { navigator.clipboard.writeText(txt); window.showToast('ASCII copied'); });
+                out.querySelector('#ac-cp').addEventListener('click', () => copyText(txt, 'ASCII copied'));
             };
             panel.querySelectorAll('input,select').forEach(el => el.addEventListener('input', render));
             render(); trackProcess(cfg.slug);
@@ -430,32 +446,38 @@ window.ImageAdvancedEngine = (function () {
             const fa = root.querySelector('#df-a').files[0], fb = root.querySelector('#df-b').files[0];
             const out = root.querySelector('#df-out');
             if (!fa || !fb) { out.innerHTML = alertHtml('warning', 'Please select both Image A and Image B.'); return; }
-            const [ia, ib] = await Promise.all([loadImage(await readAsDataURL(fa)), loadImage(await readAsDataURL(fb))]);
-            const w = Math.max(ia.naturalWidth, ib.naturalWidth), h = Math.max(ia.naturalHeight, ib.naturalHeight);
-            const ca = document.createElement('canvas'); ca.width = w; ca.height = h; ca.getContext('2d').drawImage(ia, 0, 0, w, h);
-            const cb = document.createElement('canvas'); cb.width = w; cb.height = h; cb.getContext('2d').drawImage(ib, 0, 0, w, h);
-            const da = ca.getContext('2d').getImageData(0, 0, w, h).data;
-            const db = cb.getContext('2d').getImageData(0, 0, w, h).data;
-            const dc = document.createElement('canvas'); dc.width = w; dc.height = h;
-            const dctx = dc.getContext('2d'), did = dctx.createImageData(w, h), dd = did.data;
-            let changed = 0, total = w * h;
-            for (let i = 0; i < da.length; i += 4) {
-                const diff = Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]);
-                if (diff > 20) { changed++; dd[i] = 220; dd[i + 1] = 38; dd[i + 2] = 38; dd[i + 3] = 255; }
-                else { const g = (da[i] + da[i + 1] + da[i + 2]) / 3; dd[i] = dd[i + 1] = dd[i + 2] = 200 + g * 0.2; dd[i + 3] = 255; }
+            try {
+                const [ia, ib] = await Promise.all([loadImage(await readAsDataURL(fa)), loadImage(await readAsDataURL(fb))]);
+                const sizeMismatch = ia.naturalWidth !== ib.naturalWidth || ia.naturalHeight !== ib.naturalHeight;
+                const w = Math.max(ia.naturalWidth, ib.naturalWidth), h = Math.max(ia.naturalHeight, ib.naturalHeight);
+                const ca = document.createElement('canvas'); ca.width = w; ca.height = h; ca.getContext('2d').drawImage(ia, 0, 0, w, h);
+                const cb = document.createElement('canvas'); cb.width = w; cb.height = h; cb.getContext('2d').drawImage(ib, 0, 0, w, h);
+                const da = ca.getContext('2d').getImageData(0, 0, w, h).data;
+                const db = cb.getContext('2d').getImageData(0, 0, w, h).data;
+                const dc = document.createElement('canvas'); dc.width = w; dc.height = h;
+                const dctx = dc.getContext('2d'), did = dctx.createImageData(w, h), dd = did.data;
+                let changed = 0, total = w * h;
+                for (let i = 0; i < da.length; i += 4) {
+                    const diff = Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]) + Math.abs(da[i + 3] - db[i + 3]);
+                    if (diff > 20) { changed++; dd[i] = 220; dd[i + 1] = 38; dd[i + 2] = 38; dd[i + 3] = 255; }
+                    else { const g = (da[i] + da[i + 1] + da[i + 2]) / 3; dd[i] = dd[i + 1] = dd[i + 2] = 200 + g * 0.2; dd[i + 3] = 255; }
+                }
+                dctx.putImageData(did, 0, 0);
+                const sim = (100 - (changed / total) * 100).toFixed(2);
+                out.innerHTML = `<div class="tool-settings-panel" style="margin-top:16px;">
+                    ${sizeMismatch ? alertHtml('info', `Dimensions differ (${ia.naturalWidth}×${ia.naturalHeight} vs ${ib.naturalWidth}×${ib.naturalHeight}). Both images were scaled to ${w}×${h} for comparison.`) : ''}
+                    <div class="result-stats">
+                        <div class="stat-pill"><small>Pixel Similarity</small><strong style="color:var(--success)">${sim}%</strong></div>
+                        <div class="stat-pill"><small>Changed Pixels</small><strong>${changed.toLocaleString()}</strong></div>
+                        <div class="stat-pill"><small>Diff Percentage</small><strong style="color:var(--danger)">${((changed / total) * 100).toFixed(2)}%</strong></div>
+                    </div>
+                    <div class="preview-stage" id="df-stage"><small><strong>Difference Heatmap (Red = Changed Regions)</strong></small><br></div>
+                </div>`;
+                out.querySelector('#df-stage').appendChild(dc);
+                trackProcess(cfg.slug);
+            } catch (err) {
+                out.innerHTML = alertHtml('error', 'Could not decode one or both selected images: ' + (err.message || err));
             }
-            dctx.putImageData(did, 0, 0);
-            const sim = (100 - (changed / total) * 100).toFixed(2);
-            out.innerHTML = `<div class="tool-settings-panel" style="margin-top:16px;">
-                <div class="result-stats">
-                    <div class="stat-pill"><small>Pixel Similarity</small><strong style="color:var(--success)">${sim}%</strong></div>
-                    <div class="stat-pill"><small>Changed Pixels</small><strong>${changed.toLocaleString()}</strong></div>
-                    <div class="stat-pill"><small>Diff Percentage</small><strong style="color:var(--danger)">${((changed / total) * 100).toFixed(2)}%</strong></div>
-                </div>
-                <div class="preview-stage" id="df-stage"><small><strong>Difference Heatmap (Red = Changed Regions)</strong></small><br></div>
-            </div>`;
-            out.querySelector('#df-stage').appendChild(dc);
-            trackProcess(cfg.slug);
         });
     }
 
@@ -516,11 +538,14 @@ window.ImageAdvancedEngine = (function () {
             const compare = async () => {
                 const q = parseInt(panel.querySelector('#av-q').value, 10) / 100;
                 panel.querySelector('#av-qv').textContent = Math.round(q * 100);
-                const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
-                const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0);
-                const jpgB = await canvasToBlob(c, 'image/jpeg', q);
-                const webpB = await canvasToBlob(c, 'image/webp', q);
-                const avifB = await canvasToBlob(c, 'image/avif', q).catch(() => null);
+                // Flatten onto white only for JPEG; preserve transparency for WebP and AVIF
+                const cJpg = document.createElement('canvas'); cJpg.width = img.naturalWidth; cJpg.height = img.naturalHeight;
+                const jctx = cJpg.getContext('2d'); jctx.fillStyle = '#fff'; jctx.fillRect(0, 0, cJpg.width, cJpg.height); jctx.drawImage(img, 0, 0);
+                const cAlpha = document.createElement('canvas'); cAlpha.width = img.naturalWidth; cAlpha.height = img.naturalHeight;
+                cAlpha.getContext('2d').drawImage(img, 0, 0);
+                const jpgB = await canvasToBlob(cJpg, 'image/jpeg', q);
+                const webpB = await canvasToBlob(cAlpha, 'image/webp', q);
+                const avifB = await canvasToBlob(cAlpha, 'image/avif', q).catch(() => null);
                 const avifSupported = avifB && avifB.type === 'image/avif';
                 const entries = [
                     { label: 'JPG', ext: 'jpg', blob: jpgB },

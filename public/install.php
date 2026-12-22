@@ -131,7 +131,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <p style="color:var(--adm-muted);margin:0 0 20px;">Verify server requirements, connect your database, and create your administrator account.</p>
 
         <?php if ($done): ?>
-            <div class="alert alert-success">Installation completed successfully! All 98 PDF &amp; Image tools, legal pages, blog posts, and ad slots are ready.</div>
+            <div class="alert alert-success">Installation completed successfully! All 122 PDF &amp; Image tools, legal pages, blog posts, and ad slots are ready.</div>
             <p><strong>Security reminder:</strong> Delete <code>public/install.php</code> from your server now.</p>
             <div style="display:flex;gap:10px;margin-top:16px;">
                 <a href="/" class="btn btn-primary">Open Website →</a>

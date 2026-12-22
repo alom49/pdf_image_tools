@@ -85,7 +85,7 @@ class Security
         }
         $parsed = parse_url($url);
         if ($parsed && in_array(strtolower($parsed['scheme'] ?? ''), ['http', 'https'], true)) {
-            $host = $_SERVER['HTTP_HOST'] ?? '';
+            $host = strtolower(explode(':', (string) ($_SERVER['HTTP_HOST'] ?? ''))[0]);
             if ($host !== '' && strcasecmp($parsed['host'] ?? '', $host) === 0) {
                 return $url;
             }

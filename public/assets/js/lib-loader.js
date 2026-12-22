@@ -108,7 +108,10 @@ window.LibLoader = (function () {
             if (spec.css) await loadCss(spec.css);
             await loadScript(spec.js);
             if (spec.after) spec.after();
-        })();
+        })().catch((err) => {
+            loaded.delete(name);
+            throw err;
+        });
         loaded.set(name, p);
         return p;
     }

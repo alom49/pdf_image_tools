@@ -2,13 +2,16 @@
 window.PdfAdvancedEngine = (function () {
     'use strict';
 
-    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsArrayBuffer, readAsDataURL, loadImage, canvasToBlob, renderResultCard, blobFromPdfBytes, trackProcess, alertHtml, downloadBlob } = window.ToolUI;
+    const { esc, formatBytes, baseName, createDropzone, createProgress, readAsArrayBuffer, readAsDataURL, loadImage, canvasToBlob, renderResultCard, blobFromPdfBytes, trackProcess, alertHtml, downloadBlob, copyText } = window.ToolUI;
 
     const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008] };
     function hexToRgb(hex) {
         const clean = String(hex || '#000000').replace('#', '');
         const n = parseInt(clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean, 16) || 0;
         return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+    }
+    function safePdfText(str) {
+        return String(str ?? '').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
     }
 
     // 1. SIGN PDF (Draw / Type / Upload + Live Placement + Optional Date Stamp)
@@ -18,8 +21,10 @@ window.PdfAdvancedEngine = (function () {
         const statusEl = document.createElement('div'), prog = createProgress(), panel = document.createElement('div'), stage = document.createElement('div'), resultEl = document.createElement('div');
         stage.className = 'preview-stage'; stage.style.display = 'none';
 
+        let activePointerUp = null;
         const dzWrap = createDropzone(cfg, async (files) => {
-            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile);
+            if (activePointerUp) { window.removeEventListener('pointerup', activePointerUp); activePointerUp = null; }
+            srcFile = files[0]; srcBytes = await readAsArrayBuffer(srcFile); sigCanvasData = null;
             prog.show('Loading PDF...', 25);
             try {
                 await window.LibLoader.load('pdfjs', 'pdfLib');
@@ -67,9 +72,15 @@ window.PdfAdvancedEngine = (function () {
                     const cy = e.touches ? e.touches[0].clientY : e.clientY;
                     return { x: (cx - r.left) * (pad.width / r.width), y: (cy - r.top) * (pad.height / r.height) };
                 };
-                pad.addEventListener('pointerdown', (e) => { drawing = true; const pt = padPt(e); pctx.beginPath(); pctx.moveTo(pt.x, pt.y); pctx.strokeStyle = panel.querySelector('#sig-ink').value; pctx.lineWidth = 2.8; pctx.lineCap = 'round'; pctx.lineJoin = 'round'; });
+                pad.addEventListener('pointerdown', (e) => {
+                    drawing = true;
+                    try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+                    const pt = padPt(e); pctx.beginPath(); pctx.moveTo(pt.x, pt.y);
+                    pctx.strokeStyle = panel.querySelector('#sig-ink').value; pctx.lineWidth = 2.8; pctx.lineCap = 'round'; pctx.lineJoin = 'round';
+                });
                 pad.addEventListener('pointermove', (e) => { if (!drawing) return; const pt = padPt(e); pctx.lineTo(pt.x, pt.y); pctx.stroke(); });
-                window.addEventListener('pointerup', () => { if (drawing) { drawing = false; refreshSig(); drawPdfPreview(); } });
+                activePointerUp = () => { if (drawing) { drawing = false; refreshSig(); drawPdfPreview(); } };
+                window.addEventListener('pointerup', activePointerUp);
 
                 const previewCvs = document.createElement('canvas');
                 previewCvs.style.cursor = 'crosshair';
@@ -90,6 +101,8 @@ window.PdfAdvancedEngine = (function () {
                         const tc = document.createElement('canvas'); tc.width = uploadedSigImg.naturalWidth; tc.height = uploadedSigImg.naturalHeight;
                         tc.getContext('2d').drawImage(uploadedSigImg, 0, 0);
                         sigCanvasData = tc;
+                    } else {
+                        sigCanvasData = null;
                     }
                 };
 
@@ -143,7 +156,11 @@ window.PdfAdvancedEngine = (function () {
 
                 panel.querySelector('#sig-save').addEventListener('click', async () => {
                     refreshSig();
-                    if (!sigCanvasData) return;
+                    statusEl.innerHTML = '';
+                    if (!sigCanvasData) {
+                        statusEl.innerHTML = alertHtml('warning', 'Please upload a signature image first (or switch to Draw / Type mode).');
+                        return;
+                    }
                     prog.show('Embedding signature...', 40);
                     try {
                         const doc = await window.PDFLib.PDFDocument.load(srcBytes);
@@ -155,7 +172,7 @@ window.PdfAdvancedEngine = (function () {
                         const h = (pngImg.height / pngImg.width) * w;
                         const x = placeX * width, y = height - placeY * height - h;
                         pg.drawImage(pngImg, { x, y, width: w, height: h });
-                        const dt = panel.querySelector('#sig-date').value.trim();
+                        const dt = safePdfText(panel.querySelector('#sig-date').value.trim());
                         if (dt) {
                             const font = await doc.embedFont(window.PDFLib.StandardFonts.Helvetica);
                             pg.drawText(dt, { x, y: Math.max(8, y - 14), size: 10, font, color: window.PDFLib.rgb(0.2, 0.25, 0.33) });
@@ -187,18 +204,22 @@ window.PdfAdvancedEngine = (function () {
                     panel.innerHTML = alertHtml('info', 'No interactive AcroForm fields were detected inside this PDF. To type onto a flat scanned form, use our Add Text to PDF or Sign PDF tool.');
                     return;
                 }
+                const PL = window.PDFLib;
+                const isCheck = (fld) => (PL.PDFCheckBox && fld instanceof PL.PDFCheckBox) || typeof fld.isChecked === 'function';
+                const isDrop = (fld) => (PL.PDFDropdown && fld instanceof PL.PDFDropdown) || (PL.PDFOptionList && fld instanceof PL.PDFOptionList) || (typeof fld.getOptions === 'function' && Array.isArray(fld.getSelected?.()));
+                const isRadio = (fld) => (PL.PDFRadioGroup && fld instanceof PL.PDFRadioGroup) || (typeof fld.getOptions === 'function' && typeof fld.getSelected?.() === 'string');
+
                 const inputsHtml = fields.map((fld, idx) => {
                     const name = fld.getName();
-                    const type = fld.constructor.name;
-                    if (type === 'PDFCheckBox') {
+                    if (isCheck(fld)) {
                         return `<div class="form-group"><label><input type="checkbox" data-fidx="${idx}" ${fld.isChecked() ? 'checked' : ''}> ${esc(name)}</label></div>`;
                     }
-                    if (type === 'PDFDropdown' || type === 'PDFOptionList') {
+                    if (isDrop(fld)) {
                         const opts = fld.getOptions ? fld.getOptions() : [];
                         const sel = fld.getSelected ? fld.getSelected() : [];
                         return `<div class="form-group"><label>${esc(name)}</label><select class="form-control" data-fidx="${idx}">${opts.map(o => `<option value="${esc(o)}" ${sel.includes(o) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>`;
                     }
-                    if (type === 'PDFRadioGroup') {
+                    if (isRadio(fld)) {
                         const opts = fld.getOptions ? fld.getOptions() : [];
                         const cur = fld.getSelected ? fld.getSelected() : '';
                         return `<div class="form-group"><label>${esc(name)}</label><select class="form-control" data-fidx="${idx}">${opts.map(o => `<option value="${esc(o)}" ${cur === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>`;
@@ -219,9 +240,8 @@ window.PdfAdvancedEngine = (function () {
                         const el = panel.querySelector(`[data-fidx="${idx}"]`);
                         if (!el) return;
                         try {
-                            const type = fld.constructor.name;
-                            if (type === 'PDFCheckBox') el.checked ? fld.check() : fld.uncheck();
-                            else if (type === 'PDFDropdown' || type === 'PDFOptionList' || type === 'PDFRadioGroup') fld.select(el.value);
+                            if (isCheck(fld)) el.checked ? fld.check() : fld.uncheck();
+                            else if (isDrop(fld) || isRadio(fld)) fld.select(el.value);
                             else if (fld.setText) fld.setText(el.value);
                         } catch (_) {}
                     });
@@ -259,7 +279,7 @@ window.PdfAdvancedEngine = (function () {
             const updatePrev = () => {
                 const pre = panel.querySelector('#bn-pre').value;
                 const suf = panel.querySelector('#bn-suf').value;
-                const st = parseInt(panel.querySelector('#bn-start').value, 10) || 0;
+                const st = Math.max(0, parseInt(panel.querySelector('#bn-start').value, 10) || 0);
                 const d = Math.max(1, parseInt(panel.querySelector('#bn-digits').value, 10) || 6);
                 panel.querySelector('#bn-prev').textContent = pre + String(st).padStart(d, '0') + suf;
             };
@@ -271,14 +291,14 @@ window.PdfAdvancedEngine = (function () {
                     const doc = await window.PDFLib.PDFDocument.load(srcBytes);
                     const font = await doc.embedFont(window.PDFLib.StandardFonts.HelveticaBold);
                     const pre = panel.querySelector('#bn-pre').value, suf = panel.querySelector('#bn-suf').value;
-                    const st = parseInt(panel.querySelector('#bn-start').value, 10) || 0;
+                    const st = Math.max(0, parseInt(panel.querySelector('#bn-start').value, 10) || 0);
                     const digits = Math.max(1, parseInt(panel.querySelector('#bn-digits').value, 10) || 6);
-                    const sz = parseInt(panel.querySelector('#bn-sz').value, 10) || 10;
+                    const sz = Math.max(6, Math.min(30, parseInt(panel.querySelector('#bn-sz').value, 10) || 10));
                     const pos = panel.querySelector('#bn-pos').value;
                     const [r, g, b] = hexToRgb(panel.querySelector('#bn-col').value);
                     doc.getPages().forEach((pg, idx) => {
                         const { width, height } = pg.getSize();
-                        const text = pre + String(st + idx).padStart(digits, '0') + suf;
+                        const text = safePdfText(pre + String(st + idx).padStart(digits, '0') + suf);
                         const tw = font.widthOfTextAtSize(text, sz);
                         const m = 24;
                         const x = pos.endsWith('r') ? width - tw - m : (pos.endsWith('l') ? m : (width - tw) / 2);
@@ -479,6 +499,7 @@ window.PdfAdvancedEngine = (function () {
                     pagesData.push({ page: p, width: Math.round(vp.width), height: Math.round(vp.height), items: tc.items });
                 }
                 let resultStr = '', mime = 'text/plain', ext = format;
+                const getFontSize = (it) => Math.hypot(it.transform[0] || 0, it.transform[1] || 0) || it.height || 12;
                 if (format === 'json') {
                     const clean = {
                         filename: f.name,
@@ -487,20 +508,20 @@ window.PdfAdvancedEngine = (function () {
                             page: pd.page, width: pd.width, height: pd.height,
                             textBlocks: pd.items.filter(it => it.str.trim()).map(it => ({
                                 text: it.str, x: Math.round(it.transform[4]), y: Math.round(it.transform[5]),
-                                fontSize: Math.round(Math.abs(it.transform[0] || it.height || 12)),
+                                fontSize: Math.round(getFontSize(it)),
                             })),
                         })),
                     };
                     resultStr = JSON.stringify(clean, null, 2); mime = 'application/json';
                 } else if (format === 'md') {
-                    const allSizes = pagesData.flatMap(pd => pd.items.map(it => Math.abs(it.transform[0] || it.height || 12)));
+                    const allSizes = pagesData.flatMap(pd => pd.items.map(getFontSize));
                     allSizes.sort((a, b) => a - b);
                     const bodySize = allSizes[Math.floor(allSizes.length / 2)] || 12;
                     resultStr = pagesData.map(pd => {
                         const rows = [];
                         pd.items.filter(it => it.str.trim()).forEach(it => {
                             const y = Math.round(it.transform[5] / 4) * 4;
-                            const fs = Math.abs(it.transform[0] || it.height || 12);
+                            const fs = getFontSize(it);
                             let row = rows.find(r => Math.abs(r.y - y) <= 4);
                             if (!row) { row = { y, maxFs: fs, parts: [] }; rows.push(row); }
                             row.maxFs = Math.max(row.maxFs, fs);
@@ -538,7 +559,7 @@ window.PdfAdvancedEngine = (function () {
                 prog.hide(); trackProcess(cfg.slug);
                 outEl.innerHTML = `<div class="tool-settings-panel"><textarea class="code-output" rows="13" readonly>${esc(resultStr)}</textarea><div class="tool-actions-bar"><button class="btn btn-primary" id="se-dl">↓ Download .${ext}</button><button class="btn btn-outline" id="se-cp">Copy Output</button></div></div>`;
                 outEl.querySelector('#se-dl').addEventListener('click', () => downloadBlob(new Blob([resultStr], { type: mime }), `${baseName(f.name)}.${ext}`));
-                outEl.querySelector('#se-cp').addEventListener('click', () => { navigator.clipboard.writeText(resultStr); window.showToast('Copied to clipboard'); });
+                outEl.querySelector('#se-cp').addEventListener('click', () => copyText(resultStr, 'Copied to clipboard'));
             } catch (err) { prog.hide(); statusEl.innerHTML = alertHtml('error', err.message); }
         });
         root.innerHTML = ''; root.append(dzWrap, prog.el, statusEl, outEl);

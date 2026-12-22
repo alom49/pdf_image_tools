@@ -294,7 +294,16 @@ class AdminController
             'updated_at' => $now,
         ];
         if ($status === 'published') {
-            $data['published_at'] = $now;
+            if ($id > 0) {
+                $existingPub = $pdo->prepare('SELECT published_at FROM blog_posts WHERE id = :id LIMIT 1');
+                $existingPub->execute(['id' => $id]);
+                $pubVal = $existingPub->fetchColumn();
+                if (empty($pubVal)) {
+                    $data['published_at'] = $now;
+                }
+            } else {
+                $data['published_at'] = $now;
+            }
         }
         try {
             if ($id > 0) {
@@ -633,10 +642,14 @@ class AdminController
                 $name = trim((string) ($_POST['name'] ?? ''));
                 $email = strtolower(trim((string) ($_POST['email'] ?? '')));
                 if ($name !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                    $pdo->prepare('UPDATE admins SET name = :n, email = :e, updated_at = :u WHERE id = :id')
-                        ->execute(['n' => $name, 'e' => $email, 'u' => date('Y-m-d H:i:s'), 'id' => $admin['id']]);
-                    Auth::logActivity((int) $admin['id'], 'profile_update', 'Updated admin profile');
-                    flash('success', 'Profile updated.');
+                    try {
+                        $pdo->prepare('UPDATE admins SET name = :n, email = :e, updated_at = :u WHERE id = :id')
+                            ->execute(['n' => $name, 'e' => $email, 'u' => date('Y-m-d H:i:s'), 'id' => $admin['id']]);
+                        Auth::logActivity((int) $admin['id'], 'profile_update', 'Updated admin profile');
+                        flash('success', 'Profile updated.');
+                    } catch (\Throwable $e) {
+                        flash('error', 'That email address is already in use.');
+                    }
                 } else {
                     flash('error', 'Please enter a valid name and email.');
                 }

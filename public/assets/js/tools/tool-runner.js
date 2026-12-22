@@ -16,7 +16,8 @@
 
     const mount = allHandlers[cfg.handler];
     if (typeof mount !== 'function') {
-        root.innerHTML = `<div class="alert alert-warning"><span>Tool engine "${cfg.handler}" could not be loaded. Please refresh the page.</span></div>`;
+        const safeName = (window.ToolUI && window.ToolUI.esc) ? window.ToolUI.esc(cfg.handler) : String(cfg.handler || '').replace(/[&<>"']/g, '');
+        root.innerHTML = `<div class="alert alert-warning"><span>Tool engine "${safeName}" could not be loaded. Please refresh the page.</span></div>`;
         return;
     }
 
