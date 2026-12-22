@@ -1,0 +1,12 @@
+# Root .htaccess - Useful when deploying the full repo into Hostinger public_html/
+# If you set the domain document root directly to /public, this file isn't even touched.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Deny direct access to sensitive folders
+    RewriteRule ^(app|database|storage|uploads|tools|views|cron|tests|\.env|\.git) - [F,L,NC]
+    # Forward all other requests to public/
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+Options -Indexes
